@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isBlocked, screen, subjectPrefix } from "@/lib/spam-gate";
 import { BrevoClient } from "@getbrevo/brevo";
 import {
   escapeHtml,
@@ -25,6 +26,18 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const { _hp, ...fields } = body;
+
+    // Passerelle anti-spam centrale (journal de toutes les demandes + tri).
+    // Mode observation : renvoie "livrer" sauf robots évidents. Panne ou
+    // lenteur = livraison normale (fail-open). Les protections locales restent.
+    const screened = await screen({
+      email: String(fields.email ?? ""),
+      fields: { Formulaire: "Candidature", Nom: fields.nom, "Téléphone": fields.telephone, Poste: fields.poste, Message: fields.message },
+      honeypot: _hp,
+    });
+    if (isBlocked(screened.verdict)) {
+      return NextResponse.json({ success: true });
+    }
     // Honeypot : rempli = bot, on répond succès sans rien envoyer
     if (isHoneypotFilled(_hp)) {
       logSilentReject(req, "/api/candidature", "honeypot_filled");
@@ -105,7 +118,7 @@ export async function POST(req: NextRequest) {
       sender: { email: EMAIL_SENDER, name: "TBD Fret" },
       to: [{ email: EMAIL_DESTINATION }],
       replyTo: { email },
-      subject: `Candidature — ${subjectSafe(poste, 40)} — ${subjectSafe(nom, 60)}`,
+      subject: `${subjectPrefix(screened.verdict)}Candidature — ${subjectSafe(poste, 40)} — ${subjectSafe(nom, 60)}`,
       htmlContent: html,
     });
 

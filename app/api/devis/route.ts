@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isBlocked, screen, subjectPrefix } from "@/lib/spam-gate";
 import {
   escapeHtml,
   hasDuplicateFreeText,
@@ -39,6 +40,18 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const { _hp, ...fields } = body;
+
+    // Passerelle anti-spam centrale (journal de toutes les demandes + tri).
+    // Mode observation : renvoie "livrer" sauf robots évidents. Panne ou
+    // lenteur = livraison normale (fail-open). Les protections locales restent.
+    const screened = await screen({
+      email: String(fields.email ?? ""),
+      fields: { Nom: fields.nom, Entreprise: fields.entreprise, "Téléphone": fields.telephone, Marchandise: fields.typeMarchandise, Poids: fields.poids, Palettes: fields.palettes, "Départ": fields.villeDepart, "Arrivée": fields.villeArrivee, Chargement: fields.dateChargement, Message: fields.message },
+      honeypot: _hp,
+    });
+    if (isBlocked(screened.verdict)) {
+      return NextResponse.json({ success: true });
+    }
     // Honeypot : un champ censé rester vide pour un humain.
     // S'il est rempli, on bloque immédiatement avant tout envoi (Brevo).
     if (isHoneypotFilled(_hp)) {
@@ -170,7 +183,7 @@ export async function POST(req: NextRequest) {
         sender: { email: EMAIL_SENDER, name: "TBD Fret" },
         to: [{ email: EMAIL_DESTINATION }],
         replyTo: { email: email },
-        subject: `Demande de devis — ${subjectSafe(entreprise)} (${subjectSafe(villeDepart, 40)} → ${subjectSafe(villeArrivee, 40)})`,
+        subject: `${subjectPrefix(screened.verdict)}Demande de devis — ${subjectSafe(entreprise)} (${subjectSafe(villeDepart, 40)} → ${subjectSafe(villeArrivee, 40)})`,
         htmlContent: html,
       }),
     });
